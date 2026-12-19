@@ -14,14 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-x64:
+    name: Build AppImage (x64)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build AppImage in Arch container
+      - name: Build x64 AppImage in Arch container
         run: |
           docker run --rm --privileged \
             -v "$GITHUB_WORKSPACE:/src" \
@@ -29,13 +30,44 @@ jobs:
             ghcr.io/pkgforge-dev/archlinux:latest \
             bash -lc '
               sh meta/appimage/get-dependencies.sh
-              sh meta/appimage/make-appimage.sh
+              ARCH=64bit sh meta/appimage/make-appimage.sh
             '
 
-      - name: Upload AppImage
+      - name: Upload x64 AppImage
         uses: actions/upload-artifact@v4
         with:
-          name: GalaxyBudsClient-AppImage
-          path: meta/appimage/dist/*.AppImage
+          name: GalaxyBudsClient-AppImage-x64
+          path: |
+            meta/appimage/dist/GalaxyBudsClient_Linux_64bit.AppImage
+            meta/appimage/dist/GalaxyBudsClient_Linux_64bit.AppImage.zsync
+          if-no-files-found: error
+          retention-days: 30
+
+  build-arm64:
+    name: Build AppImage (ARM64)
+    runs-on: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build ARM64 AppImage in Arch container
+        run: |
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/src" \
+            -w /src \
+            ghcr.io/pkgforge-dev/archlinux:latest \
+            bash -lc '
+              sh meta/appimage/get-dependencies.sh
+              ARCH=ARM64 sh meta/appimage/make-appimage.sh
+            '
+
+      - name: Upload ARM64 AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: GalaxyBudsClient-AppImage-arm64
+          path: |
+            meta/appimage/dist/GalaxyBudsClient_Linux_ARM64.AppImage
+            meta/appimage/dist/GalaxyBudsClient_Linux_ARM64.AppImage.zsync
           if-no-files-found: error
           retention-days: 30

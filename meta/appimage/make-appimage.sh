@@ -1,8 +1,9 @@
+
 #!/bin/sh
 set -eu
 
-# Build a self-contained x86_64 AppImage of GalaxyBudsClient using
-# pkgforge-dev/Anylinux-AppImages quick-sharun.
+# Build a self-contained x86_64 or ARM64 AppImage of GalaxyBudsClient
+# using pkgforge-dev/Anylinux-AppImages quick-sharun.
 #
 # Must be run inside an Arch Linux container as root; do not run this on
 # Fedora or another non-Arch host. Run get-dependencies.sh first.
@@ -23,10 +24,37 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 
+# Select target architecture.
+# Supported values: 64bit (default), ARM64.
+ARCH="${ARCH:-64bit}"
+
+case "$ARCH" in
+    64bit)
+        RID=linux-x64
+        EXPECTED_MACHINE=x86_64
+        ;;
+    ARM64)
+        RID=linux-arm64
+        EXPECTED_MACHINE=aarch64
+        ;;
+    *)
+        echo "ERROR: Unsupported ARCH '$ARCH' (expected 64bit or ARM64)." >&2
+        exit 1
+        ;;
+esac
+
+# AppImage packaging and smoke tests must run in the target architecture.
+HOST_MACHINE=$(uname -m)
+if [ "$HOST_MACHINE" != "$EXPECTED_MACHINE" ]; then
+    echo "ERROR: Target ARCH=$ARCH requires a $EXPECTED_MACHINE environment." >&2
+    echo "Current environment: $HOST_MACHINE" >&2
+    echo "Run this build in a container/runner matching the target architecture." >&2
+    exit 1
+fi
+
 APPDIR="$SCRIPT_DIR/AppDir"
 OUTPATH="$SCRIPT_DIR/dist"
 APPNAME=GalaxyBudsClient
-ARCH=64bit
 OUTNAME="${APPNAME}_Linux_${ARCH}.AppImage"
 DESKTOP="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient.desktop"
 ICON="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient.png"
@@ -35,6 +63,7 @@ UPINFO="${UPINFO:-gh-releases-zsync|luiz-fll|GalaxyBudsClient-AppImage|latest|*$
 export APPDIR OUTPATH ARCH APPNAME VERSION DESKTOP ICON UPINFO OUTNAME
 
 echo "==> Version: $VERSION"
+echo "==> Architecture: $ARCH ($RID)"
 echo "==> Cleaning previous AppDir and dist..."
 rm -rf "$APPDIR" "$OUTPATH"
 
@@ -45,13 +74,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-echo "==> Restoring NuGet packages..."
-dotnet restore -r linux-x64 \
+echo "==> Restoring NuGet packages for $RID..."
+dotnet restore -r "$RID" \
     --configfile "$NUGET_CONFIG" \
     "$PROJECT"
 
-echo "==> Publishing self-contained single-file binary..."
-dotnet publish -r linux-x64 \
+echo "==> Publishing self-contained single-file binary for $RID..."
+dotnet publish -r "$RID" \
     -o "$STAGING" -c Release \
     -p:PublishSingleFile=true --self-contained true --no-restore \
     "$PROJECT"
@@ -94,6 +123,7 @@ for f in "$APPDIR/AppRun" "$APPDIR/AppRun.sh" "$APPDIR/.DirIcon" \
         exit 1
     fi
 done
+
 desktop_count=$(find "$APPDIR" -maxdepth 1 -type f -name '*.desktop' | wc -l)
 if [ "$desktop_count" -ne 1 ]; then
     echo "ERROR: Expected exactly one top-level .desktop file in $APPDIR (found $desktop_count)." >&2
@@ -103,10 +133,13 @@ fi
 echo "==> Creating AppImage..."
 quick-sharun --make-appimage
 
-set -- "$OUTPATH"/*.AppImage
-APPIMAGE=$1
+# Use the expected output name instead of relying on a wildcard that could
+# match more than one AppImage.
+APPIMAGE="$OUTPATH/$OUTNAME"
 if [ ! -f "$APPIMAGE" ]; then
-    echo "ERROR: No AppImage was produced in $OUTPATH." >&2
+    echo "ERROR: Expected AppImage was not produced: $APPIMAGE" >&2
+    echo "Contents of $OUTPATH:"
+    ls -la "$OUTPATH" 2>/dev/null || true
     exit 1
 fi
 
