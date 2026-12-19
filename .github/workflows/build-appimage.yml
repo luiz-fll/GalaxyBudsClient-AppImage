@@ -1,0 +1,41 @@
+
+name: Build AppImage
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appimage-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build AppImage in Arch container
+        run: |
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/src" \
+            -w /src \
+            ghcr.io/pkgforge-dev/archlinux:latest \
+            bash -lc '
+              sh meta/appimage/get-dependencies.sh
+              sh meta/appimage/make-appimage.sh
+            '
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: GalaxyBudsClient-AppImage
+          path: meta/appimage/dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,75 @@
+
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/timschneeb/GalaxyBudsClient.git
+          git fetch upstream master
+          git fetch origin master
+
+      - name: Prepare synchronization branch
+        run: |
+          git checkout -B automation/upstream-sync origin/master
+
+      - name: Merge upstream
+        run: |
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "Upstream already synchronized."
+            exit 0
+          fi
+
+          git merge --no-ff --no-edit upstream/master
+
+      - name: Push synchronization branch
+        run: |
+          git push --force origin HEAD:refs/heads/automation/upstream-sync
+
+      - name: Create or update Pull Request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PR=$(gh pr list \
+            --head automation/upstream-sync \
+            --base master \
+            --json number \
+            --jq '.[0].number')
+
+          if [ -z "$PR" ]; then
+            gh pr create \
+              --base master \
+              --head automation/upstream-sync \
+              --title "Sync upstream changes" \
+              --body "Atualizações de timschneeb/GalaxyBudsClient. Revise as alterações antes de integrar."
+          else
+            gh pr edit "$PR" \
+              --title "Sync upstream changes" \
+              --body "Atualizações de timschneeb/GalaxyBudsClient. Revise as alterações antes de integrar."
+          fi
