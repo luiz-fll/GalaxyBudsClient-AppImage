@@ -33,7 +33,7 @@ jobs:
         project: GalaxyBudsClient.Platform.OSX/Native/NativeInterop.xcodeproj
         scheme: NativeInterop
         destination: platform=macOS
-        build-settings: CONFIGURATION_BUILD_DIR=/Users/runner/work/GalaxyBudsClient/GalaxyBudsClient/GalaxyBudsClient.Platform.OSX/Native/Build/Release CONFIGURATION_TEMP_DIR=/Users/runner/work/GalaxyBudsClient/GalaxyBudsClient/GalaxyBudsClient.Platform.OSX/Native/Build/Intermediates.noindex
+        build-settings: CONFIGURATION_BUILD_DIR=${{ github.workspace }}/GalaxyBudsClient.Platform.OSX/Native/Build/Release CONFIGURATION_TEMP_DIR=${{ github.workspace }}/GalaxyBudsClient.Platform.OSX/Native/Build/Intermediates.noindex
         action: build
 
     - name: Install macOS workload
@@ -70,7 +70,7 @@ jobs:
         project: GalaxyBudsClient.Platform.OSX/Native/NativeInterop.xcodeproj
         scheme: NativeInterop
         destination: platform=macOS,arch=x86_64
-        build-settings: ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CONFIGURATION_BUILD_DIR=/Users/runner/work/GalaxyBudsClient/GalaxyBudsClient/GalaxyBudsClient.Platform.OSX/Native/Build/Release CONFIGURATION_TEMP_DIR=/Users/runner/work/GalaxyBudsClient/GalaxyBudsClient/GalaxyBudsClient.Platform.OSX/Native/Build/Intermediates.noindex
+        build-settings: ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CONFIGURATION_BUILD_DIR=${{ github.workspace }}/GalaxyBudsClient.Platform.OSX/Native/Build/Release CONFIGURATION_TEMP_DIR=${{ github.workspace }}/GalaxyBudsClient.Platform.OSX/Native/Build/Intermediates.noindex
         action: build
        
     - name: Install macOS workload
@@ -107,7 +107,7 @@ jobs:
         project: GalaxyBudsClient.Platform.OSX/Native/NativeInterop.xcodeproj
         scheme: NativeInterop
         destination: platform=macOS,arch=arm64
-        build-settings: ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CONFIGURATION_BUILD_DIR=/Users/runner/work/GalaxyBudsClient/GalaxyBudsClient/GalaxyBudsClient.Platform.OSX/Native/Build/Release CONFIGURATION_TEMP_DIR=/Users/runner/work/GalaxyBudsClient/GalaxyBudsClient/GalaxyBudsClient.Platform.OSX/Native/Build/Intermediates.noindex
+        build-settings: ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CONFIGURATION_BUILD_DIR=${{ github.workspace }}/GalaxyBudsClient.Platform.OSX/Native/Build/Release CONFIGURATION_TEMP_DIR=${{ github.workspace }}/GalaxyBudsClient.Platform.OSX/Native/Build/Intermediates.noindex
         action: build
 
     - name: Install macOS workload
