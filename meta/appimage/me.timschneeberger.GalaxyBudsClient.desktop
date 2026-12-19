@@ -2,7 +2,7 @@
 Name=Galaxy Buds Manager
 Comment=Unofficial Galaxy Buds Manager for Windows and Linux
 Exec=GalaxyBudsClient
-Icon=me.timschneeberger.GalaxyBudsClient-appimage
+Icon=me.timschneeberger.GalaxyBudsClient
 Type=Application
 Terminal=false
 Categories=Utility;

@@ -28,8 +28,8 @@ APPDIR="$SCRIPT_DIR/AppDir"
 OUTPATH="$SCRIPT_DIR/dist"
 ARCH=x86_64
 APPNAME=GalaxyBudsClient
-DESKTOP="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient-appimage.desktop"
-ICON="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient-appimage.png"
+DESKTOP="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient.desktop"
+ICON="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient.png"
 
 export APPDIR OUTPATH ARCH APPNAME VERSION DESKTOP ICON
 
@@ -86,8 +86,8 @@ quick-sharun /usr/bin/GalaxyBudsClient \
 
 for f in "$APPDIR/AppRun" "$APPDIR/AppRun.sh" "$APPDIR/.DirIcon" \
     "$APPDIR/bin/GalaxyBudsClient" \
-    "$APPDIR/me.timschneeberger.GalaxyBudsClient-appimage.desktop" \
-    "$APPDIR/me.timschneeberger.GalaxyBudsClient-appimage.png"; do
+    "$APPDIR/me.timschneeberger.GalaxyBudsClient.desktop" \
+    "$APPDIR/me.timschneeberger.GalaxyBudsClient.png"; do
     if [ ! -e "$f" ]; then
         echo "ERROR: Expected AppDir item missing: $f" >&2
         exit 1
