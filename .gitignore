@@ -459,3 +459,9 @@ iOSInjectionProject/
 
 # macOS publish output (installers/bundles)
 bin_osx*/
+
+# AppImage
+#
+# Ignore AppImage build artifacts
+meta/appimage/AppDir
+meta/appimage/dist
