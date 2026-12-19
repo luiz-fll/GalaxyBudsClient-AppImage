@@ -6,7 +6,6 @@ set -eu
 #
 # Must be run inside an Arch Linux container as root; do not run this on
 # Fedora or another non-Arch host. Run get-dependencies.sh first.
-
 export DOTNET_ROOT="/usr/share/dotnet"
 export PATH="$DOTNET_ROOT:$PATH"
 
@@ -30,8 +29,9 @@ ARCH=x86_64
 APPNAME=GalaxyBudsClient
 DESKTOP="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient.desktop"
 ICON="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient.png"
+UPINFO="${UPINFO:-gh-releases-zsync|luiz-fll|GalaxyBudsClient-AppImage|latest|*x86_64.AppImage.zsync}"
 
-export APPDIR OUTPATH ARCH APPNAME VERSION DESKTOP ICON
+export APPDIR OUTPATH ARCH APPNAME VERSION DESKTOP ICON UPINFO
 
 echo "==> Version: $VERSION"
 echo "==> Cleaning previous AppDir and dist..."
