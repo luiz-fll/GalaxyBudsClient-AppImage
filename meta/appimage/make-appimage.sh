@@ -25,13 +25,14 @@ fi
 
 APPDIR="$SCRIPT_DIR/AppDir"
 OUTPATH="$SCRIPT_DIR/dist"
-ARCH=x86_64
 APPNAME=GalaxyBudsClient
+ARCH=64bit
+OUTNAME="${APPNAME}_Linux_${ARCH}.AppImage"
 DESKTOP="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient.desktop"
 ICON="$SCRIPT_DIR/me.timschneeberger.GalaxyBudsClient.png"
-UPINFO="${UPINFO:-gh-releases-zsync|luiz-fll|GalaxyBudsClient-AppImage|latest|*x86_64.AppImage.zsync}"
+UPINFO="${UPINFO:-gh-releases-zsync|luiz-fll|GalaxyBudsClient-AppImage|latest|*${ARCH}.AppImage.zsync}"
 
-export APPDIR OUTPATH ARCH APPNAME VERSION DESKTOP ICON UPINFO
+export APPDIR OUTPATH ARCH APPNAME VERSION DESKTOP ICON UPINFO OUTNAME
 
 echo "==> Version: $VERSION"
 echo "==> Cleaning previous AppDir and dist..."
