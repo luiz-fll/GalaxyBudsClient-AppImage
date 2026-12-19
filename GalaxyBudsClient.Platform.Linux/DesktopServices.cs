@@ -1,16 +1,32 @@
 using System;
 using System.IO;
+using System.Linq;
 
 namespace GalaxyBudsClient.Platform.Linux;
 
 public class DesktopServices : BaseDesktopServices
 {
     private static string AutostartFile => $"{Environment.GetEnvironmentVariable("HOME")}/.config/autostart/galaxybudsclient.desktop"; 
+
+    private static string Self => Environment.GetEnvironmentVariable("APPIMAGE") is { Length: > 0 } appImage
+        ? QuoteExecArgument(appImage)
+        : string.Join(' ', File.ReadAllText("/proc/self/cmdline")
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            .Where(arg => arg != "/StartMinimized")
+            .Select(QuoteExecArgument));
         
-    /* Self -> Disadvantage: includes arguments */
-    private static string Self => File.ReadAllText("/proc/self/cmdline").Replace('\0', ' '); 
-    /* SelfAlt -> Disadvantage: only includes executable path -> problematic when called via /usr/bin/dotnet */
-    // private static string SelfAlt => Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty; 
+    /* Desktop Entry Exec quoting: reserved characters inside double quotes plus field-code '%' literals. */    
+    private static string QuoteExecArgument(string argument)
+    {
+        var quoted = "\"" + argument
+            .Replace("\\", "\\\\")
+            .Replace("\"", "\\\"")
+            .Replace("`", "\\`")
+            .Replace("$", "\\$")
+            .Replace("%", "%%") + "\"";
+
+        return quoted.Replace("\\", "\\\\");
+    }
         
     public override bool IsAutoStartEnabled
     {
