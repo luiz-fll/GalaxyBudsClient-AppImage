@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Galaxy Buds Manager
+Comment=Unofficial Galaxy Buds Manager for Windows and Linux
+Exec=GalaxyBudsClient
+Icon=me.timschneeberger.GalaxyBudsClient-appimage
+Type=Application
+Terminal=false
+Categories=Utility;
+Keywords=samsung;galaxy;buds;headphone;bluetooth;
+StartupWMClass=GalaxyBudsClient
