@@ -53,7 +53,7 @@ jobs:
 
       - name: Create or update Pull Request
         env:
-          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           PR=$(gh pr list \
@@ -67,9 +67,9 @@ jobs:
               --base master \
               --head automation/upstream-sync \
               --title "Sync upstream changes" \
-              --body "Atualizações de timschneeb/GalaxyBudsClient. Revise as alterações antes de integrar."
+              --body "timschneeb/GalaxyBudsClient updates. Review changes before merging."
           else
             gh pr edit "$PR" \
               --title "Sync upstream changes" \
-              --body "Atualizações de timschneeb/GalaxyBudsClient. Revise as alterações antes de integrar."
+              --body "timschneeb/GalaxyBudsClient updates. Review changes before merging."
           fi
