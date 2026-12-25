@@ -18,6 +18,7 @@ namespace GalaxyBudsClient.Platform.Linux
     public class BluetoothService : IBluetoothService
     {
         private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan InProgressTimeout = TimeSpan.FromSeconds(30);
         private static readonly ConcurrentQueue<byte[]> TransmitterQueue = new();
         
         private CancellationTokenSource _cancelSource = new();
@@ -160,6 +161,7 @@ namespace GalaxyBudsClient.Platform.Linux
 
             _currentMac = macAddress;
             _currentUuid = uuid;
+            var busyDeadline = DateTime.UtcNow + InProgressTimeout;
             
             var conn = new Connection(Address.System);
             await conn.ConnectAsync();
@@ -168,6 +170,7 @@ namespace GalaxyBudsClient.Platform.Linux
             _profile.RequestDisconnection = async (path, handle) => await DisconnectAsync();
             await conn.RegisterObjectAsync(_profile);
 
+            BluetoothException? lastError = null;
             for (var attempt = 1; attempt <= 5; attempt++)
             {
                 if(cancelToken.IsCancellationRequested)
@@ -176,13 +179,14 @@ namespace GalaxyBudsClient.Platform.Linux
                 Log.Debug("Linux.BluetoothService: Connecting... (attempt {Attempt}/5)", attempt);
                 try
                 {
-                    if (await AttemptBasicConnectionAsync(cancelToken))
+                    if (await AttemptBasicConnectionAsync(busyDeadline, cancelToken))
                     {
                         break;
                     }
                 }
                 catch(BluetoothException ex)
                 {
+                    lastError = ex;
                     BluetoothErrorAsync?.Invoke(this, ex);
                 }
 
@@ -191,7 +195,7 @@ namespace GalaxyBudsClient.Platform.Linux
                 if (attempt >= 5)
                 {
                     Log.Error("Linux.BluetoothService: Gave up after 5 attempts. Timed out");
-                    throw new BluetoothException(BluetoothException.ErrorCodes.TimedOut, "BlueZ timed out while connecting to device.");
+                    throw lastError ?? new BluetoothException(BluetoothException.ErrorCodes.TimedOut, "BlueZ timed out while connecting to device.");
                 }
             }
 
@@ -284,6 +288,8 @@ namespace GalaxyBudsClient.Platform.Linux
                         case BlueZException.ErrorCodes.InProgress:
                             Log.Debug("Linux.BluetoothService: Already connecting");
                             await Task.Delay(500, cancelToken);
+                            if (DateTime.UtcNow < busyDeadline)
+                                attempt--;
                             break;
                         case BlueZException.ErrorCodes.AlreadyConnected:
                             Log.Debug("Linux.BluetoothService: Success. Already connected");
@@ -291,6 +297,7 @@ namespace GalaxyBudsClient.Platform.Linux
                         case BlueZException.ErrorCodes.ConnectFailed:
                             throw new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed, $"{ex.ErrorName}: {ex.ErrorMessage}");
                         case BlueZException.ErrorCodes.DoesNotExist:
+                        case BlueZException.ErrorCodes.ProfileUnavailable:
                             Log.Error("Linux.BluetoothService: Unsupported device. Device does not provide requested Bluetooth profile");
                             throw new BluetoothException(BluetoothException.ErrorCodes.UnsupportedDevice, $"Device does not provide required Bluetooth profile");
                         default:
@@ -330,14 +337,32 @@ namespace GalaxyBudsClient.Platform.Linux
             }
         }
 
-        private async Task<bool> AttemptBasicConnectionAsync(CancellationToken cancelToken)
+        /// <summary>
+        /// BlueZ refuses to connect while the earbuds or the desktop are already connecting.
+        /// Wait for that to finish instead of treating it as a failed attempt.
+        /// </summary>
+        private async Task ConnectDeviceAsync(DateTime busyDeadline, CancellationToken cancelToken)
         {
-            if (await _device.GetConnectedAsync())
-                return true;
+            while (!await _device.GetConnectedAsync())
+            {
+                try
+                {
+                    await _device!.ConnectAsync();
+                    return;
+                }
+                catch (DBusException ex) when (ex.ErrorName == "org.bluez.Error.InProgress" && DateTime.UtcNow < busyDeadline)
+                {
+                    Log.Debug("Linux.BluetoothService: Already connecting. Waiting...");
+                    await Task.Delay(500, cancelToken);
+                }
+            }
+        }
 
+        private async Task<bool> AttemptBasicConnectionAsync(DateTime busyDeadline, CancellationToken cancelToken)
+        {
             try
             {
-                await _device?.ConnectAsync()!;
+                await ConnectDeviceAsync(busyDeadline, cancelToken);
             }
             catch (DBusException e)
             {
@@ -347,9 +372,10 @@ namespace GalaxyBudsClient.Platform.Linux
                     case BlueZException.ErrorCodes.Failed:
                         Log.Debug("Linux.BluetoothService: Failed: \'{ExErrorMessage}\'", ex.ErrorMessage);
                         
-                        if (ex.ErrorMessage.Contains("Host is down", StringComparison.OrdinalIgnoreCase))
+                        if (ex.ErrorMessage == "br-connection-page-timeout")
                         {
-                            throw new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed, $"Failed to connect: '{ex.ErrorMessage}'");
+                            throw new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed,
+                                "The earbuds did not respond. Make sure they are turned on and in range.");
                         }
                         
                         await Task.Delay(250, cancelToken);
@@ -364,8 +390,9 @@ namespace GalaxyBudsClient.Platform.Linux
                     case BlueZException.ErrorCodes.AlreadyConnected:
                         Log.Debug("Linux.BluetoothService: Already connected. Skipping ahead...");
                         break;
+                    case BlueZException.ErrorCodes.NotReady:
+                        throw new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed, "Bluetooth is turned off.");
                     default:
-                        /* org.bluez.Error.NotReady, org.bluez.Error.Failed */
                         Log.Error("Linux.BluetoothService: Connect call failed due to: {ExErrorMessage} ({ExErrorCode})", ex.ErrorMessage, ex.ErrorCode);
                         throw new BluetoothException(BluetoothException.ErrorCodes.Unknown, $"{ex.ErrorName}: {ex.ErrorMessage}");
                 }

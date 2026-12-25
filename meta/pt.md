@@ -4,7 +4,7 @@ This file is auto-generated and automatically updated. Do not modify this file m
 
 <table>
 <tr><th>Progress</th><th>Count</th></tr>
-<tr><td>93%</td><td>39 missing string(s)</td></tr>
+<tr><td>93%</td><td>41 missing string(s)</td></tr>
 </table>
 
 ### Missing strings
@@ -50,6 +50,8 @@ This file is auto-generated and automatically updated. Do not modify this file m
 <tr><td><code>adv_voice_commands_desc</code></td><td>Control playback, volume and calls by voice. Your earbuds listen for commands in {0}.</td></tr>
 <tr><td><code>adv_adjust_sound_sync</code></td><td>Game mode</td></tr>
 <tr><td><code>adv_adjust_sound_sync_desc</code></td><td>Minimize audio latency (only works when using SSC bluetooth codec)</td></tr>
+<tr><td><code>fw_fail_corrupted</code></td><td>This firmware file is incomplete or damaged. Please download it again.</td></tr>
+<tr><td><code>fw_fail_not_coupled</code></td><td>The left and right earbuds are not connected to each other. Make sure both are turned on and nearby, then try again.</td></tr>
 
 </table>
 
