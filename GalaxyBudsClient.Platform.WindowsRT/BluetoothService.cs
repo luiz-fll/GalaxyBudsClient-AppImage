@@ -1,5 +1,5 @@
 ﻿using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -17,7 +17,7 @@ using BluetoothDevice = GalaxyBudsClient.Platform.Model.BluetoothDevice;
 
 namespace GalaxyBudsClient.Platform.WindowsRT
 {
-    public class BluetoothService : IBluetoothService
+    public class BluetoothService : IBluetoothService, IDisposable
     {
         public event EventHandler<BluetoothException>? BluetoothErrorAsync;
         public event EventHandler? Connecting;
@@ -28,17 +28,26 @@ namespace GalaxyBudsClient.Platform.WindowsRT
         public bool IsStreamConnected { set; get; }
         public bool IsConnecting { set; get; }
 
+        /// Earbuds that use LE Audio answer only some of the attempts to reach them over classic Bluetooth
+        private const int MaxServiceLookups = 10;
+
         private readonly DeviceWatcher _deviceWatcher;
+        private readonly DeviceWatcher? _leDeviceWatcher;
+        private volatile bool _disposed;
         private StreamSocket? _socket;
         private DataWriter? _writer;
         private RfcommDeviceService? _service;
         private global::Windows.Devices.Bluetooth.BluetoothDevice? _bluetoothDevice;
+        private string _currentUuid = string.Empty;
+        private int _activeLookups;
 
         private Task? _loop; 
         private CancellationTokenSource _readerCancellation = new();
         private CancellationTokenSource _loopCancellation = new();
+        private CancellationTokenSource _connectCancellation = new();
 
-        private readonly HashSet<BluetoothDeviceRt> _deviceCache = [];
+        private readonly ConcurrentDictionary<string, BluetoothDeviceRt> _deviceCache = new();
+        private readonly LeConnectionTracker _leConnections = new();
         
         public BluetoothService()
         {
@@ -58,7 +67,8 @@ namespace GalaxyBudsClient.Platform.WindowsRT
             string[] requestedProperties = { 
                 "System.Devices.Aep.DeviceAddress", 
                 "System.Devices.Aep.IsConnected",
-                "System.Devices.Aep.IsPaired"
+                "System.Devices.Aep.IsPaired",
+                "System.Devices.Aep.ContainerId"
             };
 
             try
@@ -75,36 +85,41 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                     {
                         try
                         {
-                            var device = await global::Windows.Devices.Bluetooth.BluetoothDevice
-                                .FromIdAsync(deviceInfo.Id).AsTask();
-                            var services = await device.GetRfcommServicesAsync(BluetoothCacheMode.Cached).AsTask();
-                            var knownServices = services?.Services?.Select(x => x.ServiceId.Uuid);
-
-                            _deviceCache.Add(new BluetoothDeviceRt(deviceInfo, knownServices));
+                            _deviceCache[deviceInfo.Id] =
+                                new BluetoothDeviceRt(deviceInfo, await GetKnownServicesAsync(deviceInfo.Id), _leConnections);
                         }
-                        catch (ArgumentException ex)
+                        catch (ArgumentException)
                         {
-                            Log.Error(ex, "Device info added");
+                            // Left over from another Bluetooth adapter. The same earbuds are listed again for
+                            // the current one, so don't offer an entry that can't be connected.
+                            Log.Warning("WindowsRT.BluetoothService: Ignoring {Id}, not usable with this adapter", deviceInfo.Id);
                         }
                     }
                 };
                
                 _deviceWatcher.Updated += async (watcher, deviceInfoUpdate) =>
                 {
-                    Log.Debug("WindowsRT.BluetoothService: Device updated: {Id}", deviceInfoUpdate?.Id);
+                    Log.Debug("WindowsRT.BluetoothService: Device updated: {Id}", deviceInfoUpdate.Id);
+                    if (!_deviceCache.TryGetValue(deviceInfoUpdate.Id, out var device))
+                        return;
 
-                    _deviceCache.Where(x => x?.Id == deviceInfoUpdate?.Id).ToList().ForEach(async x =>
+                    // Unhandled exceptions in here would terminate the app
+                    try
                     {
-                        if (string.Equals(x.Address, _bluetoothDevice?.BluetoothAddressAsString(),
+                        if (string.Equals(device.Address, _bluetoothDevice?.BluetoothAddressAsString(),
                                 StringComparison.CurrentCultureIgnoreCase) &&
-                            (deviceInfoUpdate?.Properties?.ContainsKey("System.Devices.Aep.IsConnected") ?? false))
+                            deviceInfoUpdate.Properties.TryGetValue("System.Devices.Aep.IsConnected", out var value) &&
+                            value is bool isConnected)
                         {
-                            if ((bool) deviceInfoUpdate.Properties["System.Devices.Aep.IsConnected"])
+                            if (isConnected && _activeLookups > 0)
+                            {
+                                // Caused by our own lookup, which can't be stopped if the attempt gets cancelled
+                                Log.Debug("WindowsRT.BluetoothService: Target device connected by service lookup");
+                            }
+                            else if (isConnected)
                             {
                                 Log.Debug($"WindowsRT.BluetoothService: Target device connected");
-                                await ConnectAsync(x.Address,
-                                    _service?.ServiceId?.AsString() ?? "{00001101-0000-1000-8000-00805F9B34FB}",
-                                    CancellationToken.None);
+                                _ = ConnectAsync(device.Address, _currentUuid, CancellationToken.None);
                             }
                             else
                             {
@@ -112,44 +127,27 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                                 Disconnected?.Invoke(this, "Device disconnected");
                             }
                         }
-                    });
 
-                    IEnumerable<Guid>? knownServices = null;
-                    if (deviceInfoUpdate != null)
-                    {
-                        try
-                        {
-                            var device = await global::Windows.Devices.Bluetooth.BluetoothDevice
-                                .FromIdAsync(deviceInfoUpdate.Id).AsTask();
-                            var services = await device.GetRfcommServicesAsync(BluetoothCacheMode.Cached).AsTask();
-                            knownServices = services?.Services?.Select(x => x.ServiceId.Uuid);
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            Log.Error(ex, "Device info updated");
-                        }
+                        device.Update(deviceInfoUpdate, await GetKnownServicesAsync(deviceInfoUpdate.Id));
                     }
-                    
-                    _deviceCache?.Where(x => deviceInfoUpdate?.Id == x?.Id)
-                        .ToList()
-                        .ForEach(x => x.Update(deviceInfoUpdate ?? null, knownServices));
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "WindowsRT.BluetoothService: Failed to handle device update");
+                    }
                 };
 
                 _deviceWatcher.Removed += (watcher, deviceInfoUpdate) =>
                 {
                     Log.Debug("WindowsRT.BluetoothService: Device removed: {Id}", deviceInfoUpdate.Id);
                     
-                    _deviceCache?.Where(x => x?.Id == deviceInfoUpdate?.Id).ToList().ForEach(x =>
-                    {
-                        if (string.Equals(x?.Address, _bluetoothDevice?.BluetoothAddressAsString(),
+                    if (_deviceCache.TryRemove(deviceInfoUpdate.Id, out var device) &&
+                        string.Equals(device.Address, _bluetoothDevice?.BluetoothAddressAsString(),
                             StringComparison.CurrentCultureIgnoreCase))
-                        {
-                            Log.Debug($"WindowsRT.BluetoothService: Target device removed");
-                            Disconnected?.Invoke(this,
-                                "Device was removed/un-paired from Windows. Please check your computer's Bluetooth settings.");
-                        }
-                    });
-                    _deviceCache?.RemoveWhere(x => x?.Id == deviceInfoUpdate?.Id);
+                    {
+                        Log.Debug($"WindowsRT.BluetoothService: Target device removed");
+                        Disconnected?.Invoke(this,
+                            "Device was removed/un-paired from Windows. Please check your computer's Bluetooth settings.");
+                    }
                 };
 
                 _deviceWatcher.EnumerationCompleted += (watcher, obj) =>
@@ -170,8 +168,80 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                 Log.Error(ex, "WindowsRT.BluetoothService: Failed to set up device watcher. Protocol GUID probably not found");
                 throw new PlatformNotSupportedException("Failed to set up device watcher. Make sure you have a compatible Bluetooth driver installed.");
             }
+
+            _leDeviceWatcher = StartLeDeviceWatcher(requestedProperties);
         }
         
+        /// <summary>
+        /// Windows may connect the earbuds only over LE Audio. The classic device is still used to talk to them,
+        /// but it doesn't tell when they are connected.
+        /// </summary>
+        private DeviceWatcher? StartLeDeviceWatcher(string[] requestedProperties)
+        {
+            try
+            {
+                var watcher = DeviceInformation.CreateWatcher(
+                    BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
+                    requestedProperties,
+                    DeviceInformationKind.AssociationEndpoint);
+
+                watcher.Added += (_, info) => _leConnections.Add(info.Id, info.GetContainerId(),
+                    info.Properties.TryGetValue("System.Devices.Aep.IsConnected", out var value) && value is true);
+                watcher.Removed += (_, update) => _leConnections.Remove(update.Id);
+                watcher.Updated += (_, update) =>
+                {
+                    if (update.Properties.TryGetValue("System.Devices.Aep.IsConnected", out var value) &&
+                        value is bool isConnected &&
+                        _leConnections.Update(update.Id, isConnected) is { } containerId)
+                    {
+                        OnLeDeviceConnected(containerId);
+                    }
+                };
+
+                watcher.Start();
+                return watcher;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "WindowsRT.BluetoothService: Failed to set up LE device watcher");
+                return null;
+            }
+        }
+
+        private void OnLeDeviceConnected(Guid containerId)
+        {
+            var target = _bluetoothDevice?.BluetoothAddressAsString();
+            if (_disposed || target == null || !_deviceCache.Values.Any(x => x.ContainerId == containerId &&
+                    string.Equals(x.Address, target, StringComparison.CurrentCultureIgnoreCase)))
+                return;
+
+            Log.Debug("WindowsRT.BluetoothService: Target device connected over LE");
+            _ = ConnectAsync(target, _currentUuid, CancellationToken.None);
+        }
+
+        /// <returns>Null if the services are unknown, for example because Bluetooth is turned off</returns>
+        /// <exception cref="ArgumentException">The device belongs to another Bluetooth adapter</exception>
+        private static async Task<Guid[]?> GetKnownServicesAsync(string deviceId)
+        {
+            try
+            {
+                var device = await global::Windows.Devices.Bluetooth.BluetoothDevice.FromIdAsync(deviceId);
+                if (device == null)
+                {
+                    Log.Warning("WindowsRT.BluetoothService: Device object of {Id} unavailable", deviceId);
+                    return null;
+                }
+
+                var services = await device.GetRfcommServicesAsync(BluetoothCacheMode.Cached);
+                return services?.Services?.Select(x => x.ServiceId.Uuid).ToArray();
+            }
+            catch (Exception ex) when (ex is not ArgumentException)
+            {
+                Log.Error(ex, "WindowsRT.BluetoothService: Failed to query services of {Id}", deviceId);
+                return null;
+            }
+        }
+
         public async Task ConnectAsync(string macAddress, string serviceUuid, CancellationToken cancelToken)
         {
             if (IsConnecting)
@@ -185,44 +255,40 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                 return;
             }
             
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
+            Interlocked.Exchange(ref _connectCancellation, cancellation).Cancel();
+
+            _currentUuid = serviceUuid;
             Connecting?.Invoke(this, EventArgs.Empty);
 
             try
             {
-                var matches = _deviceCache.Where(x =>
-                    string.Equals(x.Address, macAddress, StringComparison.CurrentCultureIgnoreCase)).ToList();
+                // Prefer the entry of the adapter that is connected to the device
+                var matches = _deviceCache.Values.Where(x =>
+                    string.Equals(x.Address, macAddress, StringComparison.CurrentCultureIgnoreCase))
+                    .OrderByDescending(x => x.IsClassicConnected).ToList();
                 if (matches.Count <= 0)
                 {
                     Log.Error("WindowsRT.BluetoothService: Registered device not available. Expected MAC: {MacAddress}", macAddress);
                     BluetoothErrorAsync?.Invoke(this, new BluetoothException(
                         BluetoothException.ErrorCodes.ConnectFailed,
                         "Device unavailable. No device with the registered MAC address found nearby. If you are certain that your earbuds are connected to this computer, please unregister them and try again."));
-                }
-                else
-                {
-                    Log.Debug("WindowsRT.BluetoothService: Selected \'{Name}\' ({Address}) from cache as target", matches[0].Name, matches[0].Address);
+                    return;
                 }
 
-                // Perform device access checks before trying to get the device.
-                // First, we check if consent has been explicitly denied by the user.
+                Log.Debug("WindowsRT.BluetoothService: Selected \'{Name}\' ({Address}) from cache as target", matches[0].Name, matches[0].Address);
+
+                // Windows can report denied access even though connecting works.
+                // Try anyway and only use the status to explain a failed connection.
                 var accessStatus = DeviceAccessInformation.CreateFromId(matches[0].Id).CurrentStatus;
-                if (accessStatus == DeviceAccessStatus.DeniedByUser)
+                var accessError = accessStatus switch
                 {
-                    Log.Error($"WindowsRT.BluetoothService: Access to device explicitly denied by user");
-                    BluetoothErrorAsync?.Invoke(this,
-                        new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed,
-                            "This app does not have access to connect to the remote device (please grant access in Settings > Privacy > Other Devices"));
-                    return;
-                }
-
-                if (accessStatus == DeviceAccessStatus.DeniedBySystem)
-                {
-                    Log.Error($"WindowsRT.BluetoothService: Access to device denied by system");
-                    BluetoothErrorAsync?.Invoke(this,
-                        new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed,
-                            "Access denied by system. This app does not have access to connect to the remote device"));
-                    return;
-                }
+                    DeviceAccessStatus.DeniedByUser => "This app does not have access to connect to the remote device. Please grant access in Settings > Privacy > Other Devices",
+                    DeviceAccessStatus.DeniedBySystem => "Access denied by system. This app does not have access to connect to the remote device",
+                    _ => null
+                };
+                if (accessError != null)
+                    Log.Warning("WindowsRT.BluetoothService: Device access status is {Status}. Trying to connect anyway", accessStatus);
 
                 // If not, try to get the Bluetooth device
                 try
@@ -246,24 +312,29 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                     Log.Error($"WindowsRT.BluetoothService: BluetoothDevice.FromIdAsync returned NULL");
                     BluetoothErrorAsync?.Invoke(this,
                         new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed,
-                            "Unable to retrieve device object. Try to re-pair your Bluetooth device."));
+                            accessError ?? "Unable to retrieve device object. Try to re-pair your Bluetooth device."));
                     return;
                 }
 
-                // This should return a list of uncached Bluetooth services (so if the server was not active when paired, it will still be detected by this call
-                var rfcommServices = await _bluetoothDevice.GetRfcommServicesForIdAsync(
-                    RfcommServiceId.FromUuid(new Guid(serviceUuid)), BluetoothCacheMode.Uncached);
+                var service = await FindServiceAsync(_bluetoothDevice, matches[0], new Guid(serviceUuid), cancellation.Token);
 
-                if (rfcommServices.Services.Count > 0)
+                // Cancelled, or another backend took over in the meantime
+                if (_disposed || cancellation.IsCancellationRequested)
                 {
-                    _service = rfcommServices.Services[0];
+                    service?.Dispose();
+                    return;
+                }
+
+                if (service != null)
+                {
+                    _service = service;
                 }
                 else
                 {
                     Log.Error($"WindowsRT.BluetoothService: SPP service not discovered");
                     BluetoothErrorAsync?.Invoke(this,
                         new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed,
-                            "Unable to find Bluetooth service. Your earbuds are out of range or ran out of battery."));
+                            accessError ?? "Unable to find Bluetooth service. Your earbuds are out of range or ran out of battery."));
                     return;
                 }
 
@@ -315,10 +386,42 @@ namespace GalaxyBudsClient.Platform.WindowsRT
             }
         }
 
+        private async Task<RfcommDeviceService?> FindServiceAsync(global::Windows.Devices.Bluetooth.BluetoothDevice device,
+            BluetoothDeviceRt entry, Guid serviceUuid, CancellationToken cancelToken)
+        {
+            for (var i = 1; !_disposed && !cancelToken.IsCancellationRequested; i++)
+            {
+                RfcommDeviceServicesResult result;
+                Interlocked.Increment(ref _activeLookups);
+                try
+                {
+                    // This should return a list of uncached Bluetooth services (so if the server was not active when paired, it will still be detected by this call
+                    result = await device.GetRfcommServicesForIdAsync(
+                        RfcommServiceId.FromUuid(serviceUuid), BluetoothCacheMode.Uncached);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _activeLookups);
+                }
+
+                if (result.Services.Count > 0)
+                    return result.Services[0];
+
+                if (i >= MaxServiceLookups || !_leConnections.IsConnected(entry.ContainerId))
+                    break;
+
+                Log.Debug("WindowsRT.BluetoothService: SPP service not discovered, but connected over LE. Trying again ({Count})", i);
+                await Task.Delay(1000, CancellationToken.None);
+            }
+
+            return null;
+        }
+
         public async Task DisconnectAsync()
         {
             Log.Debug("WindowsRT.BluetoothService: Closing connection...");
 
+            _connectCancellation.Cancel();
             _loopCancellation?.Cancel();
             
             if (_writer != null)
@@ -348,6 +451,7 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                 }
             }
 
+            IsConnecting = false;
             IsStreamConnected = false;
             Log.Debug("WindowsRT.BluetoothService: Memory freed. Disconnected");
             await Task.CompletedTask;
@@ -401,17 +505,29 @@ namespace GalaxyBudsClient.Platform.WindowsRT
         public async Task<BluetoothDevice[]> GetDevicesAsync()
         {
             await Task.Delay(100);
-            return _deviceCache.Cast<BluetoothDevice>().ToArray();
+            return _deviceCache.Values.Cast<BluetoothDevice>().ToArray();
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            if (_deviceWatcher.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted)
+                _deviceWatcher.Stop();
+            if (_leDeviceWatcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted)
+                _leDeviceWatcher.Stop();
         }
 
         private async void BluetoothServiceLoop()
         {
+            // A new connection replaces the token source; keep the one of this loop
+            var cancelToken = _loopCancellation.Token;
+
             while (true)
             {
                 try
                 {
-                    _loopCancellation.Token.ThrowIfCancellationRequested();
-                    Task.Delay(100).Wait(_loopCancellation.Token);
+                    cancelToken.ThrowIfCancellationRequested();
+                    Task.Delay(100).Wait(cancelToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -453,14 +569,25 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                     var b = incoming.Read(buffer, 0, buffer.Length);
                     if (b == 0)
                     {
+                        // Closed by us
+                        if (cancelToken.IsCancellationRequested)
+                            return;
+
                         // EOS
                         Log.Warning("WindowsRT.BluetoothService: End of stream. Connection closed by remote host");
-                        break;
+                        await DisconnectAsync();
+                        Disconnected?.Invoke(this, "Connection closed by the earbuds");
+                        return;
                     }
 
                     buffer = buffer.ShrinkTo(b);
 
                     NewDataAvailable?.Invoke(this, buffer);
+                }
+                catch (Exception) when (cancelToken.IsCancellationRequested)
+                {
+                    // Closed by us. Leave the next connection alone if there already is one
+                    return;
                 }
                 catch (Exception ex)
                 {

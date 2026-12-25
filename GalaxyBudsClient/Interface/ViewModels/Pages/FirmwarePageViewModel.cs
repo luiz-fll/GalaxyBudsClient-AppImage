@@ -196,18 +196,14 @@ public partial class FirmwarePageViewModel : SubPageViewModelBase
          */
         var connectedModel = DeviceMessageCache.Instance.DebugSku?.ModelFromSku() ?? BluetoothImpl.Instance.CurrentModel;
         var firmwareModel = binary.DetectedModel;
-        if (firmwareModel == null)
-        {
-            Log.Warning("FirmwareSelectionPage.PrepareInstallation: Firmware model is null; skipping verification");
-        }
-        else if(connectedModel != firmwareModel)
+        if (connectedModel != firmwareModel)
         {
             await new MessageBox
             {
                 Title = Strings.FwSelectVerifyFail,
                 Description = string.Format(
                     Strings.FwSelectVerifyModelMismatchFail, 
-                    firmwareModel.Value.GetModelMetadataAttribute()?.Name ?? Strings.Unknown, 
+                    firmwareModel?.GetModelMetadataAttribute()?.Name ?? Strings.Unknown, 
                     connectedModel.GetModelMetadataAttribute()?.Name
                 )
             }.ShowAsync();
@@ -284,12 +280,23 @@ public partial class FirmwarePageViewModel : SubPageViewModelBase
         // The device can change while the confirmation dialog is open.
         var model = DeviceMessageCache.Instance.DebugSku?.ModelFromSku() ?? BluetoothImpl.Instance.CurrentModel;
         if (DeviceSpecHelper.FindByModel(model)?.Supports(Features.FirmwareUpdates) != true ||
-            binary.DetectedModel is { } target && target != model)
+            binary.DetectedModel != model)
         {
             await new MessageBox
             {
                 Title = Strings.FwSelectVerifyFail,
                 Description = Strings.FwSelectUnsupportedSelection
+            }.ShowAsync();
+            return;
+        }
+
+        if (DeviceMessageCache.Instance.BasicStatusUpdate is { } status &&
+            (status.BatteryL < 15 || status.BatteryR < 15))
+        {
+            await new MessageBox
+            {
+                Title = Strings.FwUploadProgressError,
+                Description = Strings.FwFailLowbattery
             }.ShowAsync();
             return;
         }

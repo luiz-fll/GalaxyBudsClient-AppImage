@@ -118,7 +118,9 @@ public class FirmwareTransferManager
                 if (session.ResultCode != 0)
                 {
                     Error?.Invoke(this, new FirmwareTransferException(FirmwareTransferException.ErrorCodes.SessionFail, 
-                        string.Format(Strings.FwFailSession, session.ResultCode)));
+                        session.ResultCode == FirmwareConstants.SessionErrorNotCoupled
+                            ? Strings.FwFailNotCoupled
+                            : string.Format(Strings.FwFailSession, session.ResultCode)));
                 }
                 else
                 {
@@ -200,8 +202,7 @@ public class FirmwareTransferManager
                         if (update.State == 0)
                         {
                             Log.Debug("FirmwareTransferManager.OnMessageReceived: Transfer complete (FOTA_STATE_CHANGE). The device will now proceed with the flashing process on its own.");
-                            Finished?.Invoke(this, EventArgs.Empty);
-                            Cancel();
+                            Finish();
                         }
                         else
                         {
@@ -220,8 +221,7 @@ public class FirmwareTransferManager
                 if (result.Result == 0)
                 {
                     Log.Debug("FirmwareTransferManager.OnMessageReceived: Transfer complete (FOTA_RESULT). The device will now proceed with the flashing process on its own.");
-                    Finished?.Invoke(this, EventArgs.Empty);
-                    Cancel();
+                    Finish();
                 }
                 else
                 {
@@ -265,7 +265,26 @@ public class FirmwareTransferManager
         return State != States.Ready;
     }
         
+    /// <summary>
+    /// The earbuds install the update after receiving our last response and then reboot on their own.
+    /// Do not disconnect here, otherwise they discard the update.
+    /// </summary>
+    private void Finish()
+    {
+        Reset();
+        Finished?.Invoke(this, EventArgs.Empty);
+    }
+
     public async void Cancel()
+    {
+        Reset();
+
+        await BluetoothImpl.Instance.DisconnectAsync();
+        await Task.Delay(100);
+        await BluetoothImpl.Instance.ConnectAsync();
+    }
+
+    private void Reset()
     {
         _binary = null;
         _mtuSize = 0;
@@ -277,10 +296,6 @@ public class FirmwareTransferManager
             
         _sessionTimeout.Stop();
         _controlTimeout.Stop();
-
-        await BluetoothImpl.Instance.DisconnectAsync();
-        await Task.Delay(100);
-        await BluetoothImpl.Instance.ConnectAsync();
     }
 
     private void OnSessionTimeoutElapsed(object? sender, ElapsedEventArgs e)
